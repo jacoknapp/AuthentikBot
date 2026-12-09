@@ -1,6 +1,6 @@
 # Build stage
 # Keep the builder's Go minor version aligned with go.mod.
-FROM golang:1.27-alpine AS builder
+FROM golang:1.27.5-alpine AS builder
 
 WORKDIR /app
 
