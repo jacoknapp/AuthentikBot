@@ -29,12 +29,14 @@ jobs:
     if: github.server_url != 'https://github.com' || github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       packages: write
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          persist-credentials: ${{ github.event_name != 'pull_request' }}
 
       - name: Resolve the stable compiler and Alpine runtime
         id: images
@@ -78,20 +80,30 @@ jobs:
           username: ${{ secrets.USERNAME || github.actor }}
           password: ${{ secrets.REGISTRY_TOKEN || github.token }}
 
+      - name: Prepare the tested revision
+        id: candidate
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/master && ( "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ) ]] &&
+             ! git diff --quiet HEAD -- go.mod go.sum; then
+            git -c user.name="Dependency updates" -c user.email="ci@users.noreply.github.com" \
+              commit --only -m "Refresh tested dependencies [skip ci]" -- go.mod go.sum
+          fi
+          echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Extract metadata (tags, labels)
         id: meta
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=ref,event=branch,enable={{is_default_branch}}
             type=ref,event=pr
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=semver,pattern={{major}}
-            type=sha,format=long
-            type=schedule
-            type=raw,value=weekly,enable=${{ github.event_name == 'schedule' }}
+            type=raw,value=sha-${{ steps.candidate.outputs.revision }}
+          labels: |
+            org.opencontainers.image.revision=${{ steps.candidate.outputs.revision }}
           flavor: |
             latest=false
 
@@ -116,7 +128,18 @@ jobs:
           DIGEST: ${{ steps.image.outputs.digest }}
         run: |
           set -euo pipefail
+          REVISION=$(git rev-parse HEAD)
+          if [ "$REVISION" != "$GITHUB_SHA" ]; then
+            test "$GITHUB_REF" = refs/heads/master
+            test "$(git rev-parse HEAD^)" = "$GITHUB_SHA"
+            test "$(git ls-remote --exit-code origin "$GITHUB_REF" | cut -f1)" = "$GITHUB_SHA"
+            git push origin "HEAD:$GITHUB_REF"
+          fi
           current=$(git ls-remote --exit-code origin refs/heads/master | cut -f1)
           [[ "$current" == "$(git rev-parse HEAD)" ]] || exit 0
           image="$REGISTRY/$IMAGE_NAME"
-          docker buildx imagetools create -t "$image:latest" "$image@${DIGEST:?}"
+          tags=(-t "$image:master" -t "$image:latest")
+          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            tags+=(-t "$image:weekly" -t "$image:nightly")
+          fi
+          docker buildx imagetools create "${tags[@]}" "$image@${DIGEST:?}"
