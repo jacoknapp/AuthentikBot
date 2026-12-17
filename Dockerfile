@@ -5,7 +5,7 @@ ENV GOTOOLCHAIN=local
 WORKDIR /app
 
 # Install build dependencies
-RUN apk add --no-cache git
+RUN apk add --no-cache git || apk add --no-cache git
 
 # Copy go mod files
 COPY go.mod go.sum ./
@@ -27,7 +27,13 @@ RUN set -eu; \
 # Runtime stage
 FROM ${ALPINE_IMAGE}
 
-RUN apk upgrade --no-cache && adduser -D -g "" appuser
+# Retry with Alpine's other CDN endpoint. Never proceed with stale indexes.
+RUN set -eu; \
+    if ! apk upgrade --no-cache; then \
+        sed -i 's|https://cdn.alpinelinux.org/|https://dl-cdn.alpinelinux.org/alpine/|g' /etc/apk/repositories; \
+        apk upgrade --no-cache; \
+    fi; \
+    adduser -D -g "" appuser
 
 WORKDIR /home/appuser
 
