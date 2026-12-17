@@ -1,7 +1,7 @@
-# Build stage
-# Keep the builder's Go minor version aligned with go.mod.
-FROM golang:1.27.5-alpine AS builder
-
+ARG GO_IMAGE=golang:alpine
+ARG ALPINE_IMAGE=alpine:latest
+FROM --platform=$BUILDPLATFORM ${GO_IMAGE} AS builder
+ENV GOTOOLCHAIN=local
 WORKDIR /app
 
 # Install build dependencies
@@ -11,16 +11,21 @@ RUN apk add --no-cache git
 COPY go.mod go.sum ./
 
 # Download dependencies
-RUN go mod download
+RUN go mod download && go mod verify
 
 # Copy source code
 COPY . .
 
 # Build the application
-RUN CGO_ENABLED=0 GOOS=linux go build -a -installsuffix cgo -o authentik-bot .
+ARG TARGETOS
+ARG TARGETARCH
+ARG TARGETVARIANT
+RUN set -eu; \
+    if [ "$TARGETARCH" = arm ]; then export GOARM="${TARGETVARIANT#v}"; fi; \
+    CGO_ENABLED=0 GOOS="$TARGETOS" GOARCH="$TARGETARCH" go build -trimpath -mod=readonly -o authentik-bot .
 
 # Runtime stage
-FROM alpine:3.21
+FROM ${ALPINE_IMAGE}
 
 RUN apk upgrade --no-cache && adduser -D -g "" appuser
 
@@ -30,6 +35,8 @@ WORKDIR /home/appuser
 COPY --from=builder /app/authentik-bot .
 
 USER appuser
+# Exercise the target binary without connecting to any external service.
+RUN ./authentik-bot 2>&1 | grep -F "Missing required environment variable: DISCORD_TOKEN"
 
 # Health check
 # NOTE: this image's `pgrep` is busybox (/usr/bin/pgrep -> /bin/busybox) and does
